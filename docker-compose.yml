@@ -1,0 +1,97 @@
+version: '3.8'
+
+services:
+  # Shared PostgreSQL database
+  postgres:
+    image: postgres:15-alpine
+    container_name: pokeapi-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - pokeapi-network
+
+  # Python ETL Service
+  etl:
+    build:
+      context: ./pokeapi-etl
+      dockerfile: Dockerfile
+    container_name: pokeapi-etl
+    environment:
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POKEAPI_BASE_URL=${POKEAPI_BASE_URL}
+      - REQUEST_DELAY=${REQUEST_DELAY}
+      - LOG_LEVEL=${LOG_LEVEL}
+    volumes:
+      - ./pokeapi-etl/logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - pokeapi-network
+
+  # NestJS GraphQL API
+  api:
+    build:
+      context: ./pokeapi-be
+      dockerfile: Dockerfile
+    container_name: pokeapi-be
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_USERNAME=${POSTGRES_USER:-postgres}
+      - DB_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - DB_NAME=${POSTGRES_DB:-pokemon}
+    ports:
+      - "${BE_PORT}:${BE_PORT}"
+    depends_on:
+      - etl
+    networks:
+      - pokeapi-network
+
+  # Next.js Frontend
+  frontend:
+    build:
+      context: ./pokemon-fe
+      dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_GRAPHQL_ENDPOINT=${NEXT_PUBLIC_GRAPHQL_ENDPOINT}
+        - NEXT_PUBLIC_ETL_TRIGGER_ENDPOINT=${NEXT_PUBLIC_ETL_TRIGGER_ENDPOINT}
+    container_name: pokemon-fe
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_GRAPHQL_ENDPOINT: ${NEXT_PUBLIC_GRAPHQL_ENDPOINT}
+      NEXT_PUBLIC_ETL_TRIGGER_ENDPOINT: ${NEXT_PUBLIC_ETL_TRIGGER_ENDPOINT}
+    ports:
+      - "${FRONTEND_PORT}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+      etl:
+        condition: service_healthy
+    networks:
+      - pokeapi-network
+
+volumes:
+  postgres_data:
+
+networks:
+  pokeapi-network:
+    driver: bridge
+    
